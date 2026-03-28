@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: db-isolation-level
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local-postgres-repro}
+
+logging:
+  level:
+    org.springframework.jdbc.core: DEBUG
+    org.springframework.transaction: TRACE
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+  prometheus:
+    metrics:
+      export:
+        enabled: true
