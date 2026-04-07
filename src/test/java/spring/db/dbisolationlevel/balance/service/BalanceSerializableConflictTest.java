@@ -1,8 +1,9 @@
 package spring.db.dbisolationlevel.balance.service;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -14,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import spring.db.dbisolationlevel.support.ScenarioIntegrationTest;
+import spring.db.dbisolationlevel.support.ScenarioMetricsPublisher;
 import spring.db.dbisolationlevel.support.transaction.IsolationLevelOption;
 
 @ScenarioIntegrationTest
@@ -30,54 +32,48 @@ class BalanceSerializableConflictTest {
 
     @Test
     void readUncommittedDoesNotEnforceSerializableConflictHandling() throws Exception {
-        ConflictObservation observation = runScenario(IsolationLevelOption.READ_UNCOMMITTED);
+        ConflictObservation observation = runMeasuredScenario(IsolationLevelOption.READ_UNCOMMITTED);
 
-        assertThatThrownBy(() -> {
-            if (observation.failedTransactions() > 1) {
-                throw new IllegalStateException("unexpected multiple failures under READ_UNCOMMITTED");
-            }
-        }).doesNotThrowAnyException();
+        assertThat(observation.failedTransactions()).isLessThanOrEqualTo(1);
     }
 
     @Test
     void readCommittedDoesNotEnforceSerializableConflictHandling() throws Exception {
-        ConflictObservation observation = runScenario(IsolationLevelOption.READ_COMMITTED);
+        ConflictObservation observation = runMeasuredScenario(IsolationLevelOption.READ_COMMITTED);
 
-        assertThatThrownBy(() -> {
-            if (observation.failedTransactions() > 1) {
-                throw new IllegalStateException("unexpected multiple failures under READ_COMMITTED");
-            }
-        }).doesNotThrowAnyException();
+        assertThat(observation.failedTransactions()).isLessThanOrEqualTo(1);
     }
 
     @Test
     void repeatableReadDependsOnDatabaseConflictHandling() throws Exception {
-        ConflictObservation observation = runScenario(IsolationLevelOption.REPEATABLE_READ);
+        ConflictObservation observation = runMeasuredScenario(IsolationLevelOption.REPEATABLE_READ);
 
         if (observation.isPostgreSql()) {
-            assertThatThrownBy(() -> {
-                if (observation.failedTransactions() == 0) {
-                    throw new IllegalStateException("expected PostgreSQL repeatable read to surface a conflict");
-                }
-            }).doesNotThrowAnyException();
+            assertThat(observation.failedTransactions()).isGreaterThanOrEqualTo(1);
             return;
         }
-        assertThatThrownBy(() -> {
-            if (observation.failedTransactions() > 1) {
-                throw new IllegalStateException("unexpected multiple failures under REPEATABLE_READ");
-            }
-        }).doesNotThrowAnyException();
+        assertThat(observation.failedTransactions()).isLessThanOrEqualTo(1);
     }
 
     @Test
     void serializableConflictShouldRaiseAnExceptionOnOneTransaction() throws Exception {
-        ConflictObservation observation = runScenario(IsolationLevelOption.SERIALIZABLE);
+        ConflictObservation observation = runMeasuredScenario(IsolationLevelOption.SERIALIZABLE);
 
-        assertThatThrownBy(() -> {
-            if (observation.failedTransactions() == 0) {
-                throw new IllegalStateException("expected one serializable transaction to fail");
-            }
-        }).doesNotThrowAnyException();
+        assertThat(observation.failedTransactions()).isGreaterThanOrEqualTo(1);
+    }
+
+    private ConflictObservation runMeasuredScenario(IsolationLevelOption isolationLevel) throws Exception {
+        Instant startedAt = Instant.now();
+        ConflictObservation observation = runScenario(isolationLevel);
+        ScenarioMetricsPublisher.publish(
+            "serializable-conflict",
+            isolationLevel.name(),
+            getClass().getSimpleName(),
+            Duration.between(startedAt, Instant.now()),
+            observation.failedTransactions() > 0,
+            observation.failedTransactions() == 0
+        );
+        return observation;
     }
 
     private ConflictObservation runScenario(IsolationLevelOption isolationLevel) throws Exception {

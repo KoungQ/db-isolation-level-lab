@@ -3,6 +3,7 @@ package spring.db.dbisolationlevel.balance.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -14,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import spring.db.dbisolationlevel.support.ScenarioIntegrationTest;
+import spring.db.dbisolationlevel.support.ScenarioMetricsPublisher;
 import spring.db.dbisolationlevel.support.transaction.IsolationLevelOption;
 
 @ScenarioIntegrationTest
@@ -31,7 +33,7 @@ class BalanceWriteSkewTest {
 
     @Test
     void readUncommittedCanAllowWriteSkew() throws Exception {
-        WriteSkewObservation observation = runScenario(IsolationLevelOption.READ_UNCOMMITTED);
+        WriteSkewObservation observation = runMeasuredScenario(IsolationLevelOption.READ_UNCOMMITTED);
 
         assertThat(observation.failureOccurred()).isFalse();
         assertThat(observation.invariantBroken()).isTrue();
@@ -39,7 +41,7 @@ class BalanceWriteSkewTest {
 
     @Test
     void readCommittedCanAllowWriteSkew() throws Exception {
-        WriteSkewObservation observation = runScenario(IsolationLevelOption.READ_COMMITTED);
+        WriteSkewObservation observation = runMeasuredScenario(IsolationLevelOption.READ_COMMITTED);
 
         assertThat(observation.failureOccurred()).isFalse();
         assertThat(observation.invariantBroken()).isTrue();
@@ -47,7 +49,7 @@ class BalanceWriteSkewTest {
 
     @Test
     void repeatableReadCanStillAllowWriteSkew() throws Exception {
-        WriteSkewObservation observation = runScenario(IsolationLevelOption.REPEATABLE_READ);
+        WriteSkewObservation observation = runMeasuredScenario(IsolationLevelOption.REPEATABLE_READ);
 
         assertThat(observation.failureOccurred()).isFalse();
         assertThat(observation.invariantBroken()).isTrue();
@@ -55,9 +57,23 @@ class BalanceWriteSkewTest {
 
     @Test
     void serializableShouldPreventSilentWriteSkew() throws Exception {
-        WriteSkewObservation observation = runScenario(IsolationLevelOption.SERIALIZABLE);
+        WriteSkewObservation observation = runMeasuredScenario(IsolationLevelOption.SERIALIZABLE);
 
         assertThat(observation.failureOccurred() || !observation.invariantBroken()).isTrue();
+    }
+
+    private WriteSkewObservation runMeasuredScenario(IsolationLevelOption isolationLevel) throws Exception {
+        Instant startedAt = Instant.now();
+        WriteSkewObservation observation = runScenario(isolationLevel);
+        ScenarioMetricsPublisher.publish(
+            "write-skew",
+            isolationLevel.name(),
+            getClass().getSimpleName(),
+            Duration.between(startedAt, Instant.now()),
+            observation.failureOccurred(),
+            observation.invariantBroken() && !observation.failureOccurred()
+        );
+        return observation;
     }
 
     private WriteSkewObservation runScenario(IsolationLevelOption isolationLevel) throws Exception {

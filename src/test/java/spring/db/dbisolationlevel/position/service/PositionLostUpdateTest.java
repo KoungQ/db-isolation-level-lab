@@ -3,16 +3,19 @@ package spring.db.dbisolationlevel.position.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import spring.db.dbisolationlevel.support.ScenarioIntegrationTest;
+import spring.db.dbisolationlevel.support.ScenarioMetricsPublisher;
 import spring.db.dbisolationlevel.support.transaction.IsolationLevelOption;
 
 @ScenarioIntegrationTest
@@ -29,7 +32,7 @@ class PositionLostUpdateTest {
 
     @Test
     void readUncommittedCanLoseAnUpdate() throws Exception {
-        LostUpdateObservation observation = runScenario(IsolationLevelOption.READ_UNCOMMITTED);
+        LostUpdateObservation observation = runMeasuredScenario(IsolationLevelOption.READ_UNCOMMITTED);
 
         assertThat(observation.failureOccurred()).isFalse();
         assertThat(observation.lostUpdateObserved()).isTrue();
@@ -37,7 +40,7 @@ class PositionLostUpdateTest {
 
     @Test
     void readCommittedCanLoseAnUpdate() throws Exception {
-        LostUpdateObservation observation = runScenario(IsolationLevelOption.READ_COMMITTED);
+        LostUpdateObservation observation = runMeasuredScenario(IsolationLevelOption.READ_COMMITTED);
 
         assertThat(observation.failureOccurred()).isFalse();
         assertThat(observation.lostUpdateObserved()).isTrue();
@@ -45,7 +48,7 @@ class PositionLostUpdateTest {
 
     @Test
     void repeatableReadDependsOnDatabaseBehavior() throws Exception {
-        LostUpdateObservation observation = runScenario(IsolationLevelOption.REPEATABLE_READ);
+        LostUpdateObservation observation = runMeasuredScenario(IsolationLevelOption.REPEATABLE_READ);
 
         if (observation.isPostgreSql()) {
             assertThat(observation.failureOccurred()).isTrue();
@@ -56,13 +59,27 @@ class PositionLostUpdateTest {
 
     @Test
     void serializableShouldNotSilentlyAllowLostUpdate() throws Exception {
-        LostUpdateObservation observation = runScenario(IsolationLevelOption.SERIALIZABLE);
+        LostUpdateObservation observation = runMeasuredScenario(IsolationLevelOption.SERIALIZABLE);
 
         if (observation.isPostgreSql()) {
             assertThat(observation.failureOccurred()).isTrue();
             return;
         }
         assertThat(observation.failureOccurred() || !observation.lostUpdateObserved()).isTrue();
+    }
+
+    private LostUpdateObservation runMeasuredScenario(IsolationLevelOption isolationLevel) throws Exception {
+        Instant startedAt = Instant.now();
+        LostUpdateObservation observation = runScenario(isolationLevel);
+        ScenarioMetricsPublisher.publish(
+            "lost-update",
+            isolationLevel.name(),
+            getClass().getSimpleName(),
+            Duration.between(startedAt, Instant.now()),
+            observation.failureOccurred(),
+            observation.lostUpdateObserved() && !observation.failureOccurred()
+        );
+        return observation;
     }
 
     private LostUpdateObservation runScenario(IsolationLevelOption isolationLevel) throws Exception {
@@ -117,8 +134,8 @@ class PositionLostUpdateTest {
             await(readsCompleted, "both transactions reading before update");
             updatesAllowed.countDown();
 
-            int transactionAQuantity = transactionAResult.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-            int transactionBQuantity = transactionBResult.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            Integer transactionAQuantity = getWithinTimeout(transactionAResult, failures, 0);
+            Integer transactionBQuantity = getWithinTimeout(transactionBResult, failures, 1);
             int finalQuantity = positionService.getQuantity(POSITION_ID);
 
             return new LostUpdateObservation(
@@ -134,6 +151,16 @@ class PositionLostUpdateTest {
         } finally {
             executorService.shutdownNow();
             positionService.updateQuantity(POSITION_ID, initialQuantity);
+        }
+    }
+
+    private Integer getWithinTimeout(Future<Integer> future, Throwable[] failures, int failureIndex) throws Exception {
+        try {
+            return future.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        } catch (TimeoutException exception) {
+            failures[failureIndex] = exception;
+            future.cancel(true);
+            return null;
         }
     }
 
@@ -159,6 +186,9 @@ class PositionLostUpdateTest {
         Throwable transactionBFailure
     ) {
         private boolean lostUpdateObserved() {
+            if (failureOccurred()) {
+                return false;
+            }
             return finalQuantity != initialQuantity - 5;
         }
 

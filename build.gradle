@@ -46,4 +46,8 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+    def integrationProfile = System.getProperty('it.profile')
+    if (integrationProfile != null) {
+        systemProperty 'it.profile', integrationProfile
+    }
 }
